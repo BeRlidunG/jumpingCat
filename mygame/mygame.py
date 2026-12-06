@@ -10,6 +10,37 @@ def resource_path(relative_path):
     base_path = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base_path, relative_path)
 
+
+def data_path(filename):
+    """Path file data yang bisa ditulis (di samping script atau .exe, bukan folder temp PyInstaller)."""
+    if getattr(sys, "frozen", False):
+        base_path = os.path.dirname(sys.executable)
+    else:
+        base_path = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base_path, filename)
+
+
+highscore_file = data_path("highscore.txt")
+
+
+def load_high_score():
+    """Membaca skor tertinggi dari file; kalau belum ada atau rusak, mulai dari 0."""
+    try:
+        with open(highscore_file, "r") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def save_high_score(score):
+    """Menyimpan skor tertinggi ke file."""
+    try:
+        with open(highscore_file, "w") as f:
+            f.write(str(score))
+    except OSError:
+        pass  # kalau gagal menyimpan, game tetap jalan
+
+
 # inisialisasi
 pygame.init()
 
@@ -57,6 +88,7 @@ pygame.mixer.music.play(-1)
 
 speedup_sound = pygame.mixer.Sound(resource_path(os.path.join("assets", "chacing.mp3")))
 speedup_sound.set_volume(0.8)
+
 
 def trim_leading_silence(sound, threshold=200):
     """Memotong bagian hening di awal sound agar langsung berbunyi saat diputar."""
@@ -112,6 +144,117 @@ def draw_centered_text(text, font, color, center_y):
     screen.blit(surf, rect)
 
 
+# ---------- TAMBAHAN: AWAN ----------
+# setiap awan = dictionary berisi posisi (x, y), ukuran, dan kecepatan geser
+clouds = [
+    {
+        "x": random.randint(0, width),
+        "y": random.randint(90, 200),
+        "size": random.randint(18, 30),
+        "speed": random.uniform(0.3, 0.8),
+    }
+    for _ in range(4)
+]
+
+
+def draw_clouds():
+    """Menggambar awan: 3 lingkaran + 1 kotak sebagai dasar rata."""
+    for c in clouds:
+        cx, cy, s = int(c["x"]), c["y"], c["size"]
+        color = (235, 240, 255)
+        pygame.draw.circle(screen, color, (cx, cy), s)
+        pygame.draw.circle(screen, color, (cx - s, cy + s // 3), s * 2 // 3)
+        pygame.draw.circle(screen, color, (cx + s, cy + s // 3), s * 2 // 3)
+        pygame.draw.rect(screen, color, (cx - s, cy + s // 3, s * 2, s * 2 // 3))
+
+
+def update_clouds():
+    """Menggeser awan pelan ke kiri; kalau keluar layar, muncul lagi dari kanan."""
+    for c in clouds:
+        c["x"] -= c["speed"]
+        if c["x"] < -60:
+            c["x"] = width + 60
+            c["y"] = random.randint(90, 200)
+
+
+# ---------- TAMBAHAN: PANEL SCRAPBOOK ----------
+def draw_text_on(surface, text, font, color, pos, anchor="center"):
+    """Menulis teks di 'surface' tertentu. anchor = titik pegangan teks (center/midleft/midright)."""
+    surf = font.render(text, True, color)
+    surface.blit(surf, surf.get_rect(**{anchor: pos}))
+
+
+def draw_scrapbook(state, best):
+    """Menggambar kartu kertas miring berisi statistik game over."""
+    ink = (90, 60, 30)  # warna tinta coklat
+
+    # 1) buat kertas kosong (surface terpisah) ukuran 400x340
+    panel = pygame.Surface((400, 320), pygame.SRCALPHA)
+    panel.fill((255, 248, 220))  # warna krem
+    pygame.draw.rect(panel, (120, 90, 50), panel.get_rect(), 4)  # bingkai coklat
+
+    # 2) selotip kuning di tengah atas
+    pygame.draw.rect(panel, (255, 220, 100, 210), (150, 0, 100, 28))
+
+    # 3) judul dan stempel
+    draw_text_on(panel, "GAME OVER", title_font, "red", (200, 60))
+    if state["new_record"]:
+        draw_text_on(panel, "REKOR BARU!", button_font, (200, 120, 0), (200, 105))
+    else:
+        draw_text_on(panel, "Ayo coba lagi!", info_font, ink, (200, 105))
+
+    # 4) baris statistik: nama di kiri, nilai di kanan, garis di bawahnya
+    rows = [
+        ("Skor Akhir", str(state["score"])),
+        ("Skor Tertinggi", str(best)),
+        ("Waktu Bertahan", f"{int(state['elapsed_ms'] // 1000)} detik"),
+        ("Level Tercapai", str(get_level(state))),
+    ]
+    for i, (label, value) in enumerate(rows):
+        y = 150 + i * 42
+        draw_text_on(panel, label, info_font, ink, (40, y), "midleft")
+        draw_text_on(panel, value, info_font, ink, (360, y), "midright")
+        pygame.draw.line(panel, (200, 180, 140), (40, y + 20), (360, y + 20), 1)
+
+    # 5) miringkan kertas 2 derajat (rotozoom = putar + haluskan) lalu tempel ke layar
+    tilted = pygame.transform.rotozoom(panel, -2, 1)
+    screen.blit(tilted, tilted.get_rect(center=(width // 2, 265)))
+
+
+# ---------- TAMBAHAN: LANGIT BERUBAH, MATAHARI/BULAN, BAYANGAN ----------
+# warna langit per level: cerah -> sore -> ungu -> malam
+sky_colors = [
+    (60, 140, 230),
+    (230, 120, 60),
+    (110, 60, 150),
+    (15, 15, 70),
+]
+
+
+def draw_sky(state):
+    """Mewarnai langit sesuai level, lalu menggambar matahari (level 1-2) atau bulan (level 3-4)."""
+    index = min(get_level(state) - 1, len(sky_colors) - 1)
+    screen.fill(sky_colors[index])
+    if index < 2:
+        pygame.draw.circle(screen, (255, 220, 80), (510, 110), 28)  # matahari
+    else:
+        pygame.draw.circle(screen, (240, 240, 220), (510, 110), 24)  # bulan
+
+
+def draw_shadow(state):
+    """Bayangan di tanah: makin tinggi kucing melompat, makin kecil bayangannya."""
+    lift = (ground_y - cat_height) - state["y"]  # tinggi kucing dari tanah
+    factor = max(0.4, 1 - lift / 300)
+    shadow_w = int(cat_width * factor)
+    center_x = int(state["x"]) + cat_width // 2
+    pygame.draw.ellipse(screen, (20, 100, 20), (center_x - shadow_w // 2, ground_y - 4, shadow_w, 12))
+
+
+def get_level(state):
+    """Level kecepatan saat ini (mulai dari 1)."""
+    return int((state["obstacle_speed"] - base_speed) / speed_step) + 1
+
+
 def reset_game():
     """Mengembalikan state permainan ke kondisi awal."""
     return {
@@ -125,9 +268,11 @@ def reset_game():
         "elapsed_ms": 0,
         "obstacle_speed": base_speed,
         "score": 0,
+        "new_record": False,
     }
 
 
+high_score = load_high_score()
 state = reset_game()
 game_state = "menu"  # "menu", "playing", "game_over"
 dt = 0
@@ -171,6 +316,9 @@ while running:
         if new_speed > state["obstacle_speed"]:
             state["obstacle_speed"] = new_speed
             speedup_sound.play()
+
+        # geser awan (tambahan)
+        update_clouds()
 
         # gerak kiri/kanan hanya di sepanjang sumbu X
         keys = pygame.key.get_pressed()
@@ -221,6 +369,11 @@ while running:
             )
             if cat_rect.colliderect(obs_rect):
                 game_state = "game_over"
+                # cek & simpan skor tertinggi
+                if state["score"] > high_score:
+                    high_score = state["score"]
+                    state["new_record"] = True
+                    save_high_score(high_score)
                 break
             if not obs["scored"] and obs["x"] < state["x"]:
                 obs["scored"] = True
@@ -230,8 +383,11 @@ while running:
         state["obstacles"] = [obs for obs in state["obstacles"] if obs["x"] > -20]
 
     # render latar, ground, rintangan, dan catlogo
-    screen.fill("blue")
+    draw_sky(state)  # langit + matahari/bulan (tambahan)
+    if game_state != "menu":
+        draw_clouds()  # awan (tambahan), tidak tampil di menu agar teks putih tetap jelas
     draw_ground()
+    draw_shadow(state)  # bayangan kucing (tambahan)
     draw_obstacles(state["obstacles"])
     draw_cat(state["x"], state["y"])
 
@@ -243,19 +399,23 @@ while running:
         start_text = button_font.render("START", True, "black")
         screen.blit(start_text, start_text.get_rect(center=start_button.center))
         draw_centered_text("Klik START atau tekan SPACE / ENTER", info_font, "lightyellow", 340)
+        draw_centered_text(f"Skor Tertinggi: {high_score}", button_font, "gold", 400)
 
     elif game_state == "playing":
         score_surf = info_font.render(f"Skor: {state['score']}", True, "white")
         screen.blit(score_surf, (16, 16))
+        level_surf = info_font.render(f"Level: {get_level(state)}", True, "white")
+        screen.blit(level_surf, (16, 44))
+        best_surf = info_font.render(f"Rekor: {max(high_score, state['score'])}", True, "gold")
+        screen.blit(best_surf, best_surf.get_rect(topright=(width - 16, 16)))
 
     elif game_state == "game_over":
         overlay = pygame.Surface((width, height), pygame.SRCALPHA)
         overlay.fill((0, 0, 0, 140))
         screen.blit(overlay, (0, 0))
-        draw_centered_text("GAME OVER", title_font, "red", 200)
-        draw_centered_text(f"Skor Akhir: {state['score']}", button_font, "white", 260)
-        draw_centered_text("Tekan SPACE / ENTER untuk Main Lagi", info_font, "lightyellow", 315)
-        draw_centered_text("Tekan ESC untuk Keluar", info_font, "white", 350)
+        draw_scrapbook(state, high_score)  # kartu scrapbook (tambahan)
+        draw_centered_text("SPACE / ENTER : Main Lagi", info_font, "lightyellow", 525)
+        draw_centered_text("ESC : Keluar", info_font, "white", 555)
 
     pygame.display.update()
     dt = clock.tick(60)
