@@ -54,7 +54,7 @@ clock = pygame.time.Clock()
 
 # mengganti title & icon
 pygame.display.set_caption("Project UAS Pengantar Informatika")
-icon = pygame.image.load(resource_path(os.path.join("assets", "logo.jpg")))
+icon = pygame.image.load(resource_path(os.path.join("assets", "logo.jpeg")))
 pygame.display.set_icon(icon)
 
 # font untuk menu, skor, dan game over
